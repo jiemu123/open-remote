@@ -32,6 +32,7 @@ class _Session {
   _Session(this.tester);
   final WidgetTester tester;
   final commands = <Map>[];
+  final formats = <Map>[];
   int frames = 0;
 
   Future<void> open({TargetPlatform platform = TargetPlatform.android}) async {
@@ -49,6 +50,7 @@ class _Session {
       if (call.method == 'viewerQuality') {
         final command = (call.arguments as Map)['command'] as Map;
         if (command['kind'] == 'video-codec-set') commands.add(command);
+        if (command['kind'] == 'video-format-set') formats.add(command);
       }
       return null;
     });
@@ -132,6 +134,58 @@ void main() {
     expect(session.commands, hasLength(1));
     await session.close();
   });
+
+  testWidgets('a first frame cancels fallback while waiting for codecs', (
+    tester,
+  ) async {
+    final session = _Session(tester);
+    await session.open();
+    await session.event(_failed);
+    await session.event(_frame);
+    await session.event(_options());
+    expect(session.frames, 1);
+    expect(session.commands, isEmpty);
+    await session.close();
+  });
+
+  for (final forced in [false, true]) {
+    testWidgets(
+      'wait for the format change and respect a new HEVC choice, forced=$forced',
+      (tester) async {
+        final session = _Session(tester);
+        await session.open();
+        await session.event({
+          'kind': 'quality-ready',
+          'videoFormat': true,
+          'limitWidth': 1280,
+          'limitHeight': 720,
+          'fps': 30,
+        });
+        final format = session.formats.single;
+        await session.event(_options());
+        await session.event(_failed);
+        expect(session.commands, isEmpty);
+
+        if (forced) await session.event(_options(preference: 'h265'));
+        await session.event({'kind': 'video-applied', 'id': 'old-request'});
+        expect(session.commands, isEmpty);
+        await session.event({
+          'kind': 'video-applied',
+          'id': format['id'],
+          'limitWidth': format['limitWidth'],
+          'limitHeight': format['limitHeight'],
+          'fps': format['fps'],
+        });
+        if (forced) {
+          expect(session.commands, isEmpty);
+        } else {
+          expect(session.commands.single['codec'], 'h264');
+        }
+        expect(session.formats, hasLength(1));
+        await session.close();
+      },
+    );
+  }
 
   testWidgets('defer the fallback until the viewer is in the foreground', (
     tester,
